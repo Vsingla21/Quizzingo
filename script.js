@@ -1,251 +1,129 @@
-// Box timer setup (20, 30, 40 seconds)
-const boxTimes = {
-    1: 40, 2: 30, 3: 30, 4: 30, 5: 40,
-    6: 30, 7: 40, 8: 30, 9: 40, 10: 30,
-    11: 30, 12: 40, 13: 20, 14: 40, 15: 30,
-    16: 30, 17: 40, 18: 30, 19: 40, 20: 30,
-    21: 40, 22: 30, 23: 30, 24: 30, 25: 40
-  };
-  
-// API URL for trivia questions (Open Trivia Database)
-const apiUrl = 'https://opentdb.com/api.php?amount=5&type=multiple';
+// Seconds allowed per box: 40 (green), 30 (blue), 20 (pink)
+const boxTimes = [40, 30, 30, 30, 40, 30, 40, 30, 40, 30, 30, 40, 20, 40, 30, 30, 40, 30, 40, 30, 40, 30, 30, 30, 40];
+const timeColours = { 20: 'pink', 30: 'lightblue', 40: 'lightgreen' };
+const playerColours = { A: '#2196f3', B: '#f44336' };
+const apiUrl = 'https://opentdb.com/api.php?amount=25&type=multiple';
 
-// Initialize the game
-document.addEventListener('DOMContentLoaded', () => {
-  setupGame();
-  fetchTriviaQuestions();
-});
+const $ = (id) => document.getElementById(id);
+const boxes = [...document.querySelectorAll('.box')];
+const owners = Array(25).fill(null); // 'A', 'B', 'blackhole' or null
+const scores = { A: 0, B: 0 };
+let questions = [];
+let turn = 'A';
+let current = null; // { index, player, stolen }
+let timerId = null;
 
-// Function to fetch trivia questions from the API
-async function fetchTriviaQuestions() {
-  try {
-    const response = await fetch(apiUrl);
-    const data = await response.json();
-
-    // Assuming 'data.results' contains the trivia questions and answers
-    const questions = data.results.map((question, index) => ({
-      question: question.question,
-      description: `Category: ${question.category}`,
-      correctAnswer: question.correct_answer,
-      options: [...question.incorrect_answers, question.correct_answer].sort(() => Math.random() - 0.5) // Shuffle options
-    }));
-
-    console.log(questions); // Log the fetched questions for debugging
-
-    // Create boxes with trivia questions dynamically
-    const boxes = document.querySelectorAll('.box');
-    boxes.forEach((box, index) => {
-      if (questions[index]) {
-        box.setAttribute('data-question', questions[index].question);
-        box.setAttribute('data-correct-answer', questions[index].correctAnswer);
-        box.setAttribute('data-options', JSON.stringify(questions[index].options));
-      }
-    });
-
-    // Add event listeners to boxes for game interaction
-    boxes.forEach(box => box.addEventListener('click', () => onBoxClick(box)));
-
-  } catch (error) {
-    console.error('Error fetching trivia questions:', error);
-  }
+// The API returns HTML entities such as &quot;
+function decode(text) {
+  const el = document.createElement('textarea');
+  el.innerHTML = text;
+  return el.value;
 }
 
-// Function to handle box click and game interaction
-function onBoxClick(box) {
-  const question = box.getAttribute('data-question');
-  const correctAnswer = box.getAttribute('data-correct-answer');
-  const options = JSON.parse(box.getAttribute('data-options'));
+async function loadQuestions() {
+  const response = await fetch(apiUrl);
+  const data = await response.json();
+  if (!data.results || data.results.length < boxes.length) throw new Error('Not enough questions');
+  questions = data.results.map((q) => ({
+    text: decode(q.question),
+    category: decode(q.category),
+    answer: decode(q.correct_answer),
+    options: [...q.incorrect_answers, q.correct_answer].map(decode).sort(() => Math.random() - 0.5),
+  }));
+}
 
-  // Display question and options to the user
-  const userAnswer = prompt(`${question}\nOptions: ${options.join(', ')}`);
+function startTimer(seconds) {
+  clearInterval(timerId);
+  const show = () => { $('timer').textContent = '00:' + String(seconds).padStart(2, '0'); };
+  $('timer-container').style.visibility = 'visible';
+  show();
+  timerId = setInterval(() => {
+    seconds -= 1;
+    show();
+    if (seconds <= 0) answer(null);
+  }, 1000);
+}
 
-  // Check if the answer is correct
-  if (userAnswer && userAnswer.trim().toLowerCase() === correctAnswer.toLowerCase()) {
-    alert('Correct!');
-    // Mark the box as claimed or handle the box logic
-    box.classList.add('claimed');
+function ask() {
+  const { index, player, stolen } = current;
+  const q = questions[index];
+  $('question-text').textContent = q.text;
+  $('question-description').textContent =
+    `Player ${player}${stolen ? ' (steal)' : ''}. Category: ${q.category}`;
+  $('options').replaceChildren(...q.options.map((option) => {
+    const button = document.createElement('button');
+    button.textContent = option;
+    button.addEventListener('click', () => answer(option));
+    return button;
+  }));
+  $('question-modal').style.display = 'block';
+  startTimer(boxTimes[index]);
+}
+
+function answer(choice) {
+  if (!current) return;
+  clearInterval(timerId);
+  const { index, player, stolen } = current;
+  if (choice === questions[index].answer) return finish(player);
+  if (!stolen) {
+    current = { index, player: player === 'A' ? 'B' : 'A', stolen: true };
+    return ask();
+  }
+  alert(`Both missed. The answer was: ${questions[index].answer}`);
+  finish('blackhole');
+}
+
+function hasLine(player) {
+  const lines = [];
+  for (let i = 0; i < 5; i++) {
+    lines.push([0, 1, 2, 3, 4].map((j) => i * 5 + j));
+    lines.push([0, 1, 2, 3, 4].map((j) => j * 5 + i));
+  }
+  lines.push([0, 6, 12, 18, 24], [4, 8, 12, 16, 20]);
+  return lines.some((line) => line.every((i) => owners[i] === player));
+}
+
+function finish(owner) {
+  const box = boxes[current.index];
+  owners[current.index] = owner;
+  current = null;
+  $('question-modal').style.display = 'none';
+  $('timer-container').style.visibility = 'hidden';
+  if (owner === 'blackhole') {
+    box.classList.add('blackhole');
+    box.style.backgroundColor = 'black';
+    box.style.color = 'white';
   } else {
-    alert(`Incorrect! The correct answer was: ${correctAnswer}`);
+    box.classList.add('claimed');
+    box.style.backgroundColor = playerColours[owner];
+    scores[owner] += 1;
+    $(`player-${owner.toLowerCase()}-score`).textContent = scores[owner];
+    if (hasLine(owner)) {
+      owners.forEach((value, i) => { if (!value) owners[i] = 'over'; });
+      return alert(`Bingo! Player ${owner} wins.`);
+    }
+  }
+  turn = turn === 'A' ? 'B' : 'A';
+  if (owners.every(Boolean)) {
+    const result = scores.A === scores.B ? "It's a draw." : `Player ${scores.A > scores.B ? 'A' : 'B'} wins.`;
+    alert(result);
   }
 }
 
-  
-  // Function to set up the game board (add colors and setup event listeners)
-  function setupGame() {
-    const boxes = document.querySelectorAll('.box');
-    
-    boxes.forEach(box => {
-      const boxNumber = parseInt(box.id.split('-')[1]);
-      const time = boxTimes[boxNumber];
-  
-      // Apply the color based on the time allocation
-      if (time === 20) {
-        box.style.backgroundColor = 'pink'; // Fluorescent pink
-      } else if (time === 30) {
-        box.style.backgroundColor = 'lightblue'; // Fluorescent blue
-      } else if (time === 40) {
-        box.style.backgroundColor = 'lightgreen'; // Fluorescent green
-      }
-  
-      // Reset box styles in case the game was reset
-      box.classList.remove('claimed', 'blackhole');
-      box.style.color = 'black'; // Default text color
-    });
-  
-    // Hide the timer container initially
-    document.getElementById('timer-container').style.visibility = 'hidden';
-  
-    // Clear any previous question display
-    const questionDisplay = document.getElementById('question-display');
-    questionDisplay.textContent = ''; // Clear question on setup
-  }
-  
-  // When a box is clicked
-  function onBoxClick(boxNumber) {
-    const box = document.getElementById(`box-${boxNumber}`);
-  
-    // Check if the box is already claimed or "gone to blackhole"
-    if (box.classList.contains('claimed') || box.classList.contains('blackhole')) {
-      return;
-    }
-  
-    // Start the timer for this box
-    startTimerForBox(boxNumber);
-  
-    // Display the question for this box (Descriptive question and answer)
-    const question = questions[boxNumber];
-    if (question) {
-      displayQuestion(question);
-    }
-  
-    // Disable box while question is answered
-    box.classList.add('claimed');
-  }
-  
-  // Start the timer for each box
-  function startTimerForBox(boxNumber) {
-    const box = document.getElementById(`box-${boxNumber}`);
-    const timerContainer = document.getElementById('timer-container');
-    const timerElement = document.getElementById('timer');
-    const time = boxTimes[boxNumber];
-  
-    // Show the timer container
-    timerContainer.style.visibility = 'visible';
-  
-    // Start the countdown for the timer
-    let seconds = time;
-    let minutes = Math.floor(seconds / 60);
-    seconds = seconds % 60;
-    timerElement.textContent = `${formatTime(minutes)}:${formatTime(seconds)}`;
-  
-    const timerInterval = setInterval(() => {
-      seconds--;
-      if (seconds < 0) {
-        seconds = 59;
-        minutes--;
-      }
-      timerElement.textContent = `${formatTime(minutes)}:${formatTime(seconds)}`;
-      
-      if (minutes === 0 && seconds === 0) {
-        clearInterval(timerInterval);
-      }
-    }, 1000);
-  }
-  
-  // Format time to always display two digits (e.g., 02:09)
-  function formatTime(time) {
-    return time < 10 ? '0' + time : time;
-  }
-  
-  // Display the question with a description and handle timer reset
-  function displayQuestion(question, player) {
-    const questionDisplay = document.getElementById('question-display');
-    const playerDisplay = document.getElementById('player-turn');
-  
-    // Display question, description, and current player
-    questionDisplay.innerHTML = `
-        <strong>Question:</strong> ${question.question} <br><br>
-        <strong>Description:</strong> ${question.description} <br><br>
-        <strong>Player ${player}'s turn</strong>
-    `;
-    
-    // Show the current player in a dedicated element (you can style this as needed)
-    playerDisplay.textContent = `Player ${player}, it's your turn!`;
-  
-    // Placeholder logic for player answers
-    const answerTime = boxTimes[13]; // Example, you can replace this with the real time logic for the box
-    setTimeout(() => {
-      questionDisplay.innerHTML = ''; // Clear the question after the timer ends
-  
-      // Logic to check if the answer was correct and update the game state
-      // For now, let's just reset the turn after some time
-      switchPlayer(); // Move to the next player after timeout
-    }, answerTime * 1000); // Clear after allotted time
-  }
-  
-  // Function to switch turns between players
-  function switchPlayer() {
-    currentPlayer = currentPlayer === 1 ? 2 : 1; // Toggle between player 1 and player 2
-    assignQuestion(currentPlayer); // Get and display a new question for the new player
-    // Optionally, you can reset the box or change the box styles to indicate the player
-    resetBoxForNextTurn();
-  }
-  
-  // Reset the box to available state for the next player's turn
-  function resetBoxForNextTurn() {
-    const boxes = document.querySelectorAll('.box');
-    boxes.forEach(box => {
-      if (!box.classList.contains('claimed') && !box.classList.contains('blackhole')) {
-        box.classList.remove('claimed');
-        box.style.backgroundColor = ''; // Reset the background color to default
-      }
-    });
-  }
-  
-  // Function to assign a random question to the current player
-  function assignQuestion(player) {
-    let question;
-    do {
-      question = getRandomQuestion(); // Fetch a random question from the pool
-    } while (answeredQuestions.includes(question)); // Ensure that the question hasn't been asked already
-    answeredQuestions.push(question);
-    
-    displayQuestion(question, player); // Display the question and set up the turn for the current player
-  }
-  
-  // Fetch a random question from the available pool of questions
-  function getRandomQuestion() {
-    const questionNumbers = Object.keys(questions);
-    const randomIndex = Math.floor(Math.random() * questionNumbers.length);
-    return questions[questionNumbers[randomIndex]];
-  }
-  
-  // Handle the answer checking and claim
-  function handlePlayerAnswer(playerAnswer, boxNumber) {
-    const correctAnswer = questions[boxNumber].correctAnswer;
-    const box = document.getElementById(`box-${boxNumber}`);
-  
-    if (playerAnswer.toLowerCase() === correctAnswer.toLowerCase()) {
-      alert('Correct answer! You claim the box!');
-      box.classList.add('claimed');
-      box.style.backgroundColor = 'lightgreen'; // Mark as claimed
-      // Update player score (this logic needs to be implemented)
-    } else {
-      alert('Incorrect answer. Next player gets a chance!');
-      // Let the opponent try or reset the box if both fail (blackhole logic)
-    }
-  }
-  
-  // Handle the blackhole scenario if both players fail to answer
-  function resetBoxToBlackhole(boxNumber) {
-    const box = document.getElementById(`box-${boxNumber}`);
-    box.classList.add('blackhole'); // Mark the box as blackhole
-    box.textContent = 'Blackhole'; // Label the box as blackhole
-    box.style.backgroundColor = 'black'; // Set background to black
-  }
-  
-  // Player turn management
-  let answeredQuestions = [];
-  let currentPlayer = 1; // Player 1 starts
-  startTimer();
-  
+function openBox(index) {
+  if (current || owners[index] || !questions[index]) return;
+  current = { index, player: turn, stolen: false };
+  ask();
+}
+
+boxes.forEach((box, index) => {
+  box.style.backgroundColor = timeColours[boxTimes[index]];
+  box.addEventListener('click', () => openBox(index));
+});
+// Closing the question counts as a wrong answer
+$('close-modal').addEventListener('click', () => answer(null));
+
+loadQuestions().catch((error) => {
+  console.error(error);
+  alert('Could not load questions. Wait a few seconds and refresh.');
+});
